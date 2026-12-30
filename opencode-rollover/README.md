@@ -11,8 +11,14 @@ Needs `opencode` (tested with 2.7.0), `node`, `tmux`.
 
     ./test.sh subagent
     ./test.sh shell
+    ./test.sh goal
 
 Runs in a temporary HOME. `PORT=xxxx` changes the port, `KEEP=1` keeps the files.
 
+## /goal
+At a counted auto compaction an active goal is paused so the run can end, then set again in the
+new session, which starts running. Round and stall counters restart. A goal that was already
+paused is only mentioned in the carried text.
+
 ## Not covered
-Two TUIs on one server, `LIMIT` > 1, native compaction, real models, macOS.
+Goal with two TUIs, goal pause racing the end of a run, Two TUIs on one server, `LIMIT` > 1, native compaction, real models, macOS.

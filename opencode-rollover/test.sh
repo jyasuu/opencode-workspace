@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # End-to-end test of the rollover plugin. Needs: opencode, node, tmux.
-# Usage: ./test.sh [subagent|shell]     (PORT=4555 by default, KEEP=1 keeps the temp dir)
+# Usage: ./test.sh [subagent|shell|goal]     (PORT=4555 by default, KEEP=1 keeps the temp dir)
 set -u
 scenario=${1:-subagent}
 port=${PORT:-4555}
@@ -32,10 +32,26 @@ trap cleanup EXIT
 # tmux uses a private socket, so your own sessions are untouched.
 tmux -L "$sock" new-session -d -s model "node '$src/fake-model.js' $scenario '$work' $port"
 tmux -L "$sock" new-session -d -s tui -x 160 -y 45 -c "$work/proj" \
-  "env HOME='$HOME' XDG_CONFIG_HOME='$XDG_CONFIG_HOME' XDG_DATA_HOME='$XDG_DATA_HOME' XDG_STATE_HOME='$XDG_STATE_HOME' XDG_CACHE_HOME='$XDG_CACHE_HOME' opencode --standalone --auto --prompt START"
+  "env HOME='$HOME' XDG_CONFIG_HOME='$XDG_CONFIG_HOME' XDG_DATA_HOME='$XDG_DATA_HOME' XDG_STATE_HOME='$XDG_STATE_HOME' XDG_CACHE_HOME='$XDG_CACHE_HOME' opencode --standalone --auto"
+
+# Type the first input only once the fake model is selected; a prompt passed at startup can race config loading.
+for _ in $(seq 30); do
+  tmux -L "$sock" capture-pane -pt tui 2>/dev/null | grep -q "m1 fake" && break
+  sleep 1
+done
+sleep 2
+first=START
+[ "$scenario" = goal ] && first="/goal GOAL-OBJECTIVE"
+tmux -L "$sock" send-keys -t tui -l "$first"
+sleep 1
+tmux -L "$sock" send-keys -t tui Enter
 
 for _ in $(seq 60); do
-  tmux -L "$sock" capture-pane -pt tui 2>/dev/null | grep -q "Carried over" && break
+  if [ "$scenario" = goal ]; then
+    grep -q judge "$work/requests.log" 2>/dev/null && { sleep 2; break; }
+  else
+    tmux -L "$sock" capture-pane -pt tui 2>/dev/null | grep -q "Carried over" && break
+  fi
   sleep 1
 done
 
@@ -46,6 +62,9 @@ check "rolled over to a new session" "tmux -L $sock capture-pane -pt tui | grep 
 if [ "$scenario" = shell ]; then
   check "summary was told the shell was stopped" "grep -q 'forcibly stopped' '$work/summary-request.json'"
   check "background shell is gone" "! pgrep -f '^sleep 599' >/dev/null"
+elif [ "$scenario" = goal ]; then
+  check "goal restarted with the carried context" "grep -q GOAL-OBJECTIVE '$work/carried-request.json'"
+  check "goal was judged in the new session" "sed -n '/carried/,\$p' '$work/requests.log' | grep -q judge"
 else
   check "waited for the subagent" "grep -q final '$work/requests.log'"
 fi

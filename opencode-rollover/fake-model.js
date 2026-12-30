@@ -17,8 +17,18 @@ http.createServer((req, res) => {
     let kind, text = "ok", call, tokens = 1000
     if (/MUST summarize|Update the existing checkpoint/.test(users.at(-1) || "")) {
       kind = "summary"; text = summary
+      await new Promise((r) => setTimeout(r, 3000)) // a real summary takes a while
       fs.writeFileSync(path.join(out, "summary-request.json"), JSON.stringify(messages, null, 1))
+    } else if ((users.at(-1) || "").includes("verdict")) {
+      kind = "judge"; text = '{"verdict":"done","reason":"ok"}'
     } else if (!tools?.length) { kind = "title"; text = "Test" }
+    else if (scenario === "goal") {
+      if (all.includes("Context from session")) {
+        kind = "carried"; text = "CARRIED-REPLY"
+        fs.writeFileSync(path.join(out, "carried-request.json"), all)
+      } else if (all.includes("SUMMARY-MARK")) { kind = "waiting"; text = "waiting" }
+      else { kind = "spawn"; tokens = 95000; call = tool("shell", { command: "sleep 5" }) }
+    }
     else if (users[0].includes("CHILD-TASK") && !all.includes("SUMMARY-MARK")) {
       kind = "child"; await new Promise((r) => setTimeout(r, 12000)); text = "CHILD-RESULT"
     } else if (all.includes("CHILD-RESULT")) { kind = "final"; text = "FINAL-REPLY" }

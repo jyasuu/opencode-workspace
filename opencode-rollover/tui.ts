@@ -3,12 +3,76 @@ import { Plugin } from "@opencode/plugin/tui"
 // Roll over at this auto compaction of a session. Keep in step with server.ts.
 const LIMIT = 1
 
+// The goal plugin's read-only RPC, declared here because plugins cannot import @opencode/schema at runtime.
+type GoalState = { objective: string; status: "active" | "paused" | "complete" }
+const GOAL = {
+  id: "opencode.goal",
+  methods: {
+    get: {
+      input: { type: "object", properties: { sessionID: { type: "string" } }, required: ["sessionID"] },
+      output: {},
+    },
+  },
+  events: {},
+} as const
+
 export default Plugin.define({
   id: "local.rollover",
   setup(context) {
     // sessionID -> summary of its latest auto compaction
     const pending = new Map<string, string>()
     const count = new Map<string, number>()
+    // sessionID -> objective of the goal this TUI paused so that the run can end and roll over
+    const held = new Map<string, Promise<string | undefined>>()
+
+    const readGoal = async (sessionID: string) => {
+      const directory = context.data.session.get(sessionID)?.location.directory
+      if (!directory) return
+      try {
+        const goal = await context.client.rpc(GOAL).get({ sessionID }, { location: { directory } })
+        return (goal ?? undefined) as GoalState | undefined
+      } catch {
+        return // no goal plugin
+      }
+    }
+    const goalCommand = (sessionID: string, text: string) =>
+      context.client.session.command({ sessionID, name: "goal", text })
+    const viewing = (sessionID: string) => {
+      const route = context.ui.router.current()
+      return route.type === "session" && route.sessionID === sessionID
+    }
+
+    // An active goal keeps the run going, so pause it. Only one TUI's pause succeeds, so only one restarts it.
+    const hold = async (sessionID: string) => {
+      const goal = await readGoal(sessionID)
+      if (goal?.status !== "active") return
+      try {
+        await goalCommand(sessionID, "pause")
+        return goal.objective
+      } catch {
+        return
+      }
+    }
+
+    const release = async (sessionID: string) => {
+      const ours = await held.get(sessionID)
+      held.delete(sessionID)
+      if (ours) await goalCommand(sessionID, "resume").catch(() => {})
+    }
+
+    // Pause while the summary is still being written; after it ends the goal can finish before the pause lands.
+    const stopStarted = context.data.on("session.compaction.started", (event) => {
+      const { sessionID, reason } = event.data
+      const session = context.data.session.get(sessionID)
+      if (reason !== "auto" || !session || session.parentID || !viewing(sessionID)) return
+      if ((count.get(sessionID) ?? 0) + 1 < LIMIT) return
+      const before = held.get(sessionID)
+      held.set(sessionID, Promise.resolve(before).then((objective) => objective ?? hold(sessionID)))
+    })
+    const stopFailed = context.data.on("session.compaction.failed", (event) => {
+      // An earlier summary still waiting to roll over keeps the goal paused.
+      if (!pending.has(event.data.sessionID)) void release(event.data.sessionID)
+    })
 
     const stopCompaction = context.data.on("session.compaction.ended", (event) => {
       const { sessionID, reason, text } = event.data
@@ -18,7 +82,10 @@ export default Plugin.define({
       count.set(sessionID, n)
       if (n < LIMIT) return
       // Provider-native compaction has no readable summary, so there is nothing to carry over.
-      if (!text.trim()) return void pending.delete(sessionID)
+      if (!text.trim()) {
+        pending.delete(sessionID)
+        return void release(sessionID)
+      }
       pending.set(sessionID, text)
       context.ui.toast.show({ message: "Will open a new session once this run and its subagents finish" })
     })
@@ -44,9 +111,11 @@ export default Plugin.define({
       }
 
       const old = context.data.session.get(sessionID)
-      const route = context.ui.router.current()
-      if (!old || route.type !== "session" || route.sessionID !== sessionID) return
+      // Cannot switch now, so do not leave the goal paused.
+      if (!old || !viewing(sessionID)) return void release(sessionID)
+      const ours = await held.get(sessionID)
       pending.delete(sessionID)
+      held.delete(sessionID)
 
       try {
         await context.data.session.message.sync(sessionID)
@@ -58,6 +127,12 @@ export default Plugin.define({
             ? last.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n\n")
             : ""
 
+        // Skip a goal the user cleared or replaced while we were waiting.
+        const goal = await readGoal(sessionID)
+        const paused = goal?.status === "paused" ? goal.objective : undefined
+        const carry = ours !== undefined && ours === paused ? ours : undefined
+        const note = paused && !carry ? `\n\n## Paused goal (not restarted)\n${paused}` : ""
+
         // IDs derived from the old session make this safe when several TUIs react to the same event.
         const next = await context.client.session.create({
           id: `${sessionID}_next`,
@@ -68,17 +143,25 @@ export default Plugin.define({
         await context.client.session.synthetic({
           id: `msg_${sessionID.slice(4)}_next`,
           sessionID: next.id,
-          text: `Context from session ${sessionID}.\n\n## Summary\n${summary}\n\n## Last reply\n${reply}`,
+          text: `Context from session ${sessionID}.\n\n## Summary\n${summary}\n\n## Last reply\n${reply}${note}`,
           description: "Carried over after auto compaction",
           resume: false, // wait for the next prompt instead of running now
         })
         context.ui.router.navigate({ type: "session", sessionID: next.id })
+        // Setting the goal starts a run in the new session.
+        if (carry)
+          await goalCommand(next.id, carry).catch(() =>
+            context.ui.toast.show({ message: `Goal not restarted. Run: /goal ${carry}`, variant: "error" }),
+          )
       } catch (error) {
         context.ui.toast.show({ message: `Rollover failed: ${String(error)}`, variant: "error" })
+        if (ours) await goalCommand(sessionID, "resume").catch(() => {})
       }
     })
 
     return () => {
+      stopStarted()
+      stopFailed()
       stopCompaction()
       stopSucceeded()
     }

@@ -140,12 +140,17 @@ export default Plugin.define({
           model: old.model,
           location: { directory: old.location.directory },
         })
+        // Run now, unless a goal does it (carried) or the user paused one.
+        const resume = !paused
+        const next_step = resume
+          ? "\n\nContinue with the Next Move now. If nothing is left to do or you need the user, say so and stop."
+          : ""
         await context.client.session.synthetic({
           id: `msg_${sessionID.slice(4)}_next`,
           sessionID: next.id,
-          text: `Context from session ${sessionID}.\n\n## Summary\n${summary}\n\n## Last reply\n${reply}${note}`,
+          text: `Context from session ${sessionID}.\n\n## Summary\n${summary}\n\n## Last reply\n${reply}${note}${next_step}`,
           description: "Carried over after auto compaction",
-          resume: false, // wait for the next prompt instead of running now
+          resume,
         })
         context.ui.router.navigate({ type: "session", sessionID: next.id })
         // Setting the goal starts a run in the new session.

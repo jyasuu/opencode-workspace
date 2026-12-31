@@ -6,12 +6,17 @@ Opens a new session after auto compaction.
 Copy `tui.ts` and `server.ts` to `.opencode/plugins/rollover/` and set
 `"compaction": { "background": false }`. `LIMIT` in both files must match.
 
+## Options
+`ROLLOVER_USER_MESSAGES=1 opencode` also carries recent user messages verbatim (up to 4000
+characters) across rollovers. Off by default.
+
 ## Test (fake model, no API cost)
 Needs `opencode` (tested with 2.7.0), `node`, `tmux`.
 
     ./test.sh subagent
     ./test.sh shell
     ./test.sh goal
+    ./test.sh messages
 
 Runs in a temporary HOME. `PORT=xxxx` changes the port, `KEEP=1` keeps the files.
 

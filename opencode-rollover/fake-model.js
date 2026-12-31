@@ -4,6 +4,7 @@ const http = require("http"), fs = require("fs"), path = require("path")
 const [scenario, out, port = 4555] = process.argv.slice(2)
 const headings = ["Objective", "Requirements", "Decisions"].map((h) => `## ${h}\n- SUMMARY-MARK`).join("\n\n")
 const summary = `${headings}\n\n## Work State\n### Completed\n- (none)\n\n### Active\n- job\n\n### Blocked\n- (none)\n\n## Next Move\n1. wait\n\n## Relevant Files\n(none)\n\n## Important Context\n- SUMMARY-MARK`
+let again = false
 const tool = (name, args) => ({ id: "c1", type: "function", function: { name, arguments: JSON.stringify(args) } })
 
 http.createServer((req, res) => {
@@ -22,11 +23,15 @@ http.createServer((req, res) => {
     } else if ((users.at(-1) || "").includes("verdict")) {
       kind = "judge"; text = '{"verdict":"done","reason":"ok"}'
     } else if (!tools?.length) { kind = "title"; text = "Test" }
+    else if (scenario === "messages" && (users.at(-1) || "").includes("SECOND") && !again) {
+      again = true; kind = "spawn2"; tokens = 95000; call = tool("shell", { command: "true" })
+    }
+    else if (all.includes("Context from session")) {
+      kind = "carried"; text = "CARRIED-REPLY"
+      fs.writeFileSync(path.join(out, "carried-request.json"), all)
+    }
     else if (scenario === "goal") {
-      if (all.includes("Context from session")) {
-        kind = "carried"; text = "CARRIED-REPLY"
-        fs.writeFileSync(path.join(out, "carried-request.json"), all)
-      } else if (all.includes("SUMMARY-MARK")) { kind = "waiting"; text = "waiting" }
+      if (all.includes("SUMMARY-MARK")) { kind = "waiting"; text = "waiting" }
       else { kind = "spawn"; tokens = 95000; call = tool("shell", { command: "sleep 5" }) }
     }
     else if (users[0].includes("CHILD-TASK") && !all.includes("SUMMARY-MARK")) {
@@ -35,7 +40,8 @@ http.createServer((req, res) => {
     else if (all.includes("SUMMARY-MARK")) { kind = "waiting"; text = "waiting" }
     else {
       kind = "spawn"; tokens = 95000 // high usage forces auto compaction before the next step
-      call = scenario === "shell"
+      call = scenario === "messages" ? tool("shell", { command: "true" })
+        : scenario === "shell"
         ? tool("shell", { command: "sleep 599", background: true })
         : tool("subagent", { agent: "general", description: "child job", prompt: "CHILD-TASK", background: true })
     }
